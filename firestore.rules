@@ -1,0 +1,51 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Optional admin allow-list (managed directly in Firebase Console)
+    function isAdmin() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // 1. Private household profile, appliances, reminders, and bill history
+    match /users/{userId}/{document=**} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // 2. Public Karachi outage pulse (read-only for all, verified users append)
+    match /outageReports/{reportId} {
+      allow read: if true;
+      allow create: if isVerifiedUser()
+        && request.resource.data.keys().hasAll(['areaId', 'status', 'uid', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.areaId is string
+        && request.resource.data.areaId.size() > 0
+        && request.resource.data.areaId.size() <= 60
+        && request.resource.data.status in ['out', 'back']
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 3. Utility config (tariff overrides & schedule updates — readable by all, admin-writable)
+    match /systemConfig/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // 4. Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
